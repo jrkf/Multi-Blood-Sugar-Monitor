@@ -2,16 +2,18 @@
 Monitor cukru dla dzieci na obozie - podglad odczytow Dexcom, LibreLinkUp, Nightscout i CareLink.
 """
 
+import csv
 import hashlib
+import io
 import json
 import os
 import threading
 import time
 import uuid
-import carelink_client2
 from datetime import datetime, timezone
 
-from flask import Flask, render_template, request, jsonify, redirect, url_for, session
+from flask import Flask, render_template, request, jsonify, redirect, url_for, session, Response
+from werkzeug.utils import secure_filename
 
 try:
     from pydexcom import Dexcom
@@ -314,16 +316,10 @@ def fetch_one_patient_librelinkup(patient, threshold_low=70, threshold_high=180)
                 "error": "Brak dzieci powiazanych z tym kontem LibreLinkUp", "category": "unknown",
             }
 
-        available = [
-            {"patientId": c.get("patientId"), "name": (c.get("firstName", "") + " " + c.get("lastName", "")).strip()}
-            for c in connections
-        ]
-
+        available_ids = [c.get("patientId") for c in connections]
         target_patient_id = configured_patient_id
-        if configured_patient_id and not any(c["patientId"] == configured_patient_id for c in available):
-            target_patient_id = available[0]["patientId"]
-        elif not configured_patient_id:
-            target_patient_id = available[0]["patientId"]
+        if target_patient_id not in available_ids:
+            target_patient_id = available_ids[0]
 
         graph_resp = requests.get(
             f"https://{host}/llu/connections/{target_patient_id}/graph", headers=headers, timeout=10
@@ -469,7 +465,13 @@ def fetch_one_patient_carelink(patient, threshold_low=70, threshold_high=180):
     carelink_patient_id = patient.get("carelink_patient_id", "").strip()
     try:
         # Inicjalizacja klienta
-        client = carelink_client2.CareLinkClient(tokenFile=token_file, patientId=carelink_patient_id or None)
+        # patientId przekazujemy tylko wtedy, gdy wpisano go w konfiguracji -
+        # dzieki temu starsza wersja carelink_client2.py (bez tego parametru)
+        # nadal dziala dla pozostalych pacjentow.
+        client_args = {"tokenFile": token_file}
+        if carelink_patient_id:
+            client_args["patientId"] = carelink_patient_id
+        client = carelink_client2.CareLinkClient(**client_args)
         
         if not client.init():
             return {
@@ -492,6 +494,14 @@ def fetch_one_patient_carelink(patient, threshold_low=70, threshold_high=180):
 
         last_sg = recent_data.get("lastSG", {})
         value = last_sg.get("sg")
+
+        # CareLink zwraca 0, gdy na serwerze nie ma aktualnego cukru
+        if value == 0:
+            return {
+                "id": pid, "name": name, "value": None, "trend_arrow": "",
+                "trend_description": "", "time": None, "status": "no_data",
+                "error": "Brak danych z CareLink", "category": "unknown",
+            }
 
         # Pobieranie strzałki trendu
         arrow = "→"
@@ -534,349 +544,6 @@ def fetch_one_patient_carelink(patient, threshold_low=70, threshold_high=180):
         age_seconds = _age_seconds_from_utc(reading_dt_utc)
         if age_seconds is not None and age_seconds > STALE_AFTER_SECONDS:
             return build_stale_result(pid, name, ts_str, age_seconds)
-
-        return {
-            "id": pid, "name": name, "value": value, "trend_arrow": arrow,
-            "trend_description": "", "time": ts_str, "status": "ok", "error": None,
-            "category": classify_glucose(value, threshold_low, threshold_high),
-        }
-    except Exception as exc:
-        return {
-            "id": pid, "name": name, "value": None, "trend_arrow": "",
-            "trend_description": "", "time": None, "status": "error",
-            "error": f"Blad CareLink: {exc}", "category": "unknown",
-        }
-    pid = patient["id"]
-    name = patient.get("name", "?")
-    if carelink_client2 is None:
-        return {
-            "id": pid, "name": name, "value": None, "trend_arrow": "",
-            "trend_description": "", "time": None, "status": "error",
-            "error": "Brak biblioteki carelink_client2 (zainstaluj z github)", "category": "unknown",
-        }
-    token_file = patient.get("carelink_token_file", "").strip()
-    if not token_file:
-        return {
-            "id": pid, "name": name, "value": None, "trend_arrow": "",
-            "trend_description": "", "time": None, "status": "error",
-            "error": "Nie podano sciezki do pliku tokenu CareLink", "category": "unknown",
-        }
-    try:
-        # Inicjalizacja klienta z plikiem tokenu przekazanym do konstruktora
-        client = carelink_client2.CareLinkClient(tokenFile=token_file)
-        
-        # Wywołanie init() bez argumentów
-        if not client.init():
-            return {
-                "id": pid, "name": name, "value": None, "trend_arrow": "",
-                "trend_description": "", "time": None, "status": "error",
-                "error": "Blad inicjalizacji klienta CareLink (sprawdz plik tokenu)", "category": "unknown",
-            }
-        
-        # Pobieranie danych z serwera Medtronic
-        recent_data = client.getRecentData()
-        if not recent_data or client.getLastResponseCode() != 200:
-            return {
-                "id": pid, "name": name, "value": None, "trend_arrow": "",
-                "trend_description": "", "time": None, "status": "no_data",
-                "error": f"Brak danych z CareLink (kod: {client.getLastResponseCode()})", "category": "unknown",
-            }
-            
-        # Dostosowanie do rzeczywistej struktury JSON (lastSG -> sg)
-        last_sg = recent_data.get("lastSG", {})
-        value = last_sg.get("sg")
-        
-        if value is None:
-            return {
-                "id": pid, "name": name, "value": None, "trend_arrow": "",
-                "trend_description": "", "time": None, "status": "no_data",
-                "error": "Otrzymano pusty obiekt glikemii z CareLink (brak parametru sg)", "category": "unknown",
-            }
-
-        # Wyznaczanie strzałki trendu glikemii
-        arrow = "→"
-        if "rateOfChange" in recent_data:
-            roc = recent_data.get("rateOfChange", "STABLE")
-            arrow = CARELINK_TREND_ARROWS.get(roc, "→")
-        elif "lastSGTrend" in recent_data:
-            roc = recent_data.get("lastSGTrend", "STABLE")
-            arrow = CARELINK_TREND_ARROWS.get(roc, "→")
-            
-        # Wyciąganie poprawnego czasu z pola 'timestamp'
-        ts_str = last_sg.get("timestamp") or datetime.now().strftime("%H:%M:%S")
-        if "T" in ts_str:
-            try:
-                # Parsowanie formatu YYYY-MM-DDT%H:%M:%S do samej godziny HH:MM:SS
-                ts_str = ts_str.split("T")[1][:8]
-            except Exception:
-                pass
-
-        return {
-            "id": pid, "name": name, "value": value, "trend_arrow": arrow,
-            "trend_description": "", "time": ts_str, "status": "ok", "error": None,
-            "category": classify_glucose(value, threshold_low, threshold_high),
-        }
-    except Exception as exc:
-        return {
-            "id": pid, "name": name, "value": None, "trend_arrow": "",
-            "trend_description": "", "time": None, "status": "error",
-            "error": f"Blad CareLink: {exc}", "category": "unknown",
-        }
-    pid = patient["id"]
-    name = patient.get("name", "?")
-    if carelink_client2 is None:
-        return {
-            "id": pid, "name": name, "value": None, "trend_arrow": "",
-            "trend_description": "", "time": None, "status": "error",
-            "error": "Brak biblioteki carelink_client2 (zainstaluj z github)", "category": "unknown",
-        }
-    token_file = patient.get("carelink_token_file", "").strip()
-    if not token_file:
-        return {
-            "id": pid, "name": name, "value": None, "trend_arrow": "",
-            "trend_description": "", "time": None, "status": "error",
-            "error": "Nie podano sciezki do pliku tokenu CareLink", "category": "unknown",
-        }
-    try:
-        # Prawidłowa inicjalizacja dla nowej wersji biblioteki:
-        # Ścieżkę do pliku przekazujemy w konstruktorze obiektu
-        client = carelink_client2.CareLinkClient(tokenFile=token_file)
-        
-        # Metodę init() wywołujemy już bez żadnych argumentów
-        if not client.init():
-            return {
-                "id": pid, "name": name, "value": None, "trend_arrow": "",
-                "trend_description": "", "time": None, "status": "error",
-                "error": "Blad inicjalizacji klienta CareLink (sprawdz plik tokenu)", "category": "unknown",
-            }
-        
-        # Pobieramy dane z serwera Medtronic
-        recent_data = client.getRecentData()
-        if not recent_data or client.getLastResponseCode() != 200:
-            return {
-                "id": pid, "name": name, "value": None, "trend_arrow": "",
-                "trend_description": "", "time": None, "status": "no_data",
-                "error": f"Brak danych z CareLink (kod: {client.getLastResponseCode()})", "category": "unknown",
-            }
-            
-        value = recent_data.get("lastBG", {}).get("value")
-        arrow = "→"
-        if "rateOfChange" in recent_data:
-            roc = recent_data.get("rateOfChange", "STABLE")
-            arrow = CARELINK_TREND_ARROWS.get(roc, "→")
-            
-        ts_str = recent_data.get("lastBG", {}).get("datetime") or datetime.now().strftime("%H:%M:%S")
-        if "T" in ts_str:
-            try:
-                ts_str = ts_str.split("T")[1][:8]
-            except Exception:
-                pass
-
-        return {
-            "id": pid, "name": name, "value": value, "trend_arrow": arrow,
-            "trend_description": "", "time": ts_str, "status": "ok", "error": None,
-            "category": classify_glucose(value, threshold_low, threshold_high),
-        }
-    except Exception as exc:
-        return {
-            "id": pid, "name": name, "value": None, "trend_arrow": "",
-            "trend_description": "", "time": None, "status": "error",
-            "error": f"Blad CareLink: {exc}", "category": "unknown",
-        }
-    pid = patient["id"]
-    name = patient.get("name", "?")
-    if carelink_client2 is None:
-        return {
-            "id": pid, "name": name, "value": None, "trend_arrow": "",
-            "trend_description": "", "time": None, "status": "error",
-            "error": "Brak biblioteki carelink_client2 (zainstaluj z github)", "category": "unknown",
-        }
-    token_file = patient.get("carelink_token_file", "").strip()
-    if not token_file:
-        return {
-            "id": pid, "name": name, "value": None, "trend_arrow": "",
-            "trend_description": "", "time": None, "status": "error",
-            "error": "Nie podano sciezki do pliku tokenu CareLink", "category": "unknown",
-        }
-    try:
-        # ZGODNIE Z NOWYM STANDARDEM CLI:
-        # 1. Tworzymy czysty obiekt klienta bez przekazywania argumentów do konstruktora
-        client = carelink_client2.CareLinkClient()
-        
-        # 2. Przekazujemy ścieżkę do pliku logindata.json bezpośrednio do metody init
-        if not client.init(tokenFile=token_file):
-            return {
-                "id": pid, "name": name, "value": None, "trend_arrow": "",
-                "trend_description": "", "time": None, "status": "error",
-                "error": "Blad inicjalizacji klienta CareLink (sprawdz plik tokenu)", "category": "unknown",
-            }
-        
-        # 3. Pobieramy świeże dane z serwera Medtronic
-        recent_data = client.getRecentData()
-        if not recent_data or client.getLastResponseCode() != 200:
-            return {
-                "id": pid, "name": name, "value": None, "trend_arrow": "",
-                "trend_description": "", "time": None, "status": "no_data",
-                "error": f"Brak danych z CareLink (kod: {client.getLastResponseCode()})", "category": "unknown",
-            }
-            
-        value = recent_data.get("lastBG", {}).get("value")
-        arrow = "→"
-        if "rateOfChange" in recent_data:
-            roc = recent_data.get("rateOfChange", "STABLE")
-            arrow = CARELINK_TREND_ARROWS.get(roc, "→")
-            
-        ts_str = recent_data.get("lastBG", {}).get("datetime") or datetime.now().strftime("%H:%M:%S")
-        if "T" in ts_str:
-            try:
-                ts_str = ts_str.split("T")[1][:8]
-            except Exception:
-                pass
-
-        return {
-            "id": pid, "name": name, "value": value, "trend_arrow": arrow,
-            "trend_description": "", "time": ts_str, "status": "ok", "error": None,
-            "category": classify_glucose(value, threshold_low, threshold_high),
-        }
-    except Exception as exc:
-        return {
-            "id": pid, "name": name, "value": None, "trend_arrow": "",
-            "trend_description": "", "time": None, "status": "error",
-            "error": f"Blad CareLink: {exc}", "category": "unknown",
-        }
-    pid = patient["id"]
-    name = patient.get("name", "?")
-    if carelink_client2 is None:
-        return {
-            "id": pid, "name": name, "value": None, "trend_arrow": "",
-            "trend_description": "", "time": None, "status": "error",
-            "error": "Brak biblioteki carelink_client2 (zainstaluj z github)", "category": "unknown",
-        }
-    token_file = patient.get("carelink_token_file", "").strip()
-    if not token_file:
-        return {
-            "id": pid, "name": name, "value": None, "trend_arrow": "",
-            "trend_description": "", "time": None, "status": "error",
-            "error": "Nie podano sciezki do pliku tokenu CareLink", "category": "unknown",
-        }
-    try:
-        # 1. Ręcznie wczytujemy JSON z Twojego pliku accessToken.json
-        with open(token_file, "r", encoding="utf-8") as f:
-            raw_content = f.read().strip()
-            # Obsługa sytuacji, gdyby w pliku były pojedyncze cudzysłowy zamiast podwójnych
-            raw_content = raw_content.replace("'", '"')
-            token_data = json.loads(raw_content)
-            
-        # 2. Wyciągamy tokeny
-        acc_token = token_data.get("access_token")
-        ref_token = token_data.get("refresh_token")
-        
-        if not acc_token:
-            return {
-                "id": pid, "name": name, "value": None, "trend_arrow": "",
-                "trend_description": "", "time": None, "status": "error",
-                "error": "Plik tokenu nie zawiera klucza access_token", "category": "unknown",
-            }
-
-        # 3. Tworzymy klienta i ręcznie ustawiamy flagi autoryzacji
-        client = carelink_client2.CareLinkClient(tokenFile=token_file)
-        client.accessToken = acc_token
-        client.refreshToken = ref_token
-        client.authenticated = True  # Omijamy wywołanie client.init()
-        
-        # --- POPRAWKA DLA KONT CAREPARTNER (OPIEKUNA) ---
-        # Pobieramy listę podopiecznych powiązanych z Twoim kontem
-        try:
-            philippines = client.getPatients() # Ta funkcja zwraca listę pacjentów
-            if philippines and len(philippines) > 0:
-                # Wybieramy pierwsze dziecko z listy i ustawiamy jako aktywny profil
-                client.patientId = philippines[0].get("username")
-        except Exception:
-            pass # Jeśli to zwykłe konto pacjenta, funkcja może nie istnieć lub rzucić błąd - idziemy dalej
-        # -----------------------------------------------
-        
-        # 4. Pobieramy dane z serwera Medtronic
-        recent_data = client.getRecentData()
-        if not recent_data or client.getLastResponseCode() != 200:
-            return {
-                "id": pid, "name": name, "value": None, "trend_arrow": "",
-                "trend_description": "", "time": None, "status": "no_data",
-                "error": f"Brak danych z CareLink (kod: {client.getLastResponseCode()})", "category": "unknown",
-            }
-            
-        value = recent_data.get("lastBG", {}).get("value")
-        arrow = "→"
-        if "rateOfChange" in recent_data:
-            roc = recent_data.get("rateOfChange", "STABLE")
-            arrow = CARELINK_TREND_ARROWS.get(roc, "→")
-            
-        ts_str = recent_data.get("lastBG", {}).get("datetime") or datetime.now().strftime("%H:%M:%S")
-        if "T" in ts_str:
-            try:
-                ts_str = ts_str.split("T")[1][:8]
-            except Exception:
-                pass
-
-        return {
-            "id": pid, "name": name, "value": value, "trend_arrow": arrow,
-            "trend_description": "", "time": ts_str, "status": "ok", "error": None,
-            "category": classify_glucose(value, threshold_low, threshold_high),
-        }
-    except Exception as exc:
-        return {
-            "id": pid, "name": name, "value": None, "trend_arrow": "",
-            "trend_description": "", "time": None, "status": "error",
-            "error": f"Blad CareLink: {exc}", "category": "unknown",
-        }
-    pid = patient["id"]
-    name = patient.get("name", "?")
-    if carelink_client2 is None:
-        return {
-            "id": pid, "name": name, "value": None, "trend_arrow": "",
-            "trend_description": "", "time": None, "status": "error",
-            "error": "Brak biblioteki carelink_client2 (zainstaluj z github)", "category": "unknown",
-        }
-    token_file = patient.get("carelink_token_file", "").strip()
-    if not token_file:
-        return {
-            "id": pid, "name": name, "value": None, "trend_arrow": "",
-            "trend_description": "", "time": None, "status": "error",
-            "error": "Nie podano sciezki do pliku tokenu CareLink", "category": "unknown",
-        }
-    try:
-        client = carelink_client2.CareLinkClient(tokenFile=token_file)
-        if not client.init():
-            return {
-                "id": pid, "name": name, "value": None, "trend_arrow": "",
-                "trend_description": "", "time": None, "status": "error",
-                "error": "Blad inicjalizacji klienta CareLink (sprawdz plik tokenu)", "category": "unknown",
-            }
-        
-        recent_data = client.getRecentData()
-        if not recent_data or client.getLastResponseCode() != 200:
-            return {
-                "id": pid, "name": name, "value": None, "trend_arrow": "",
-                "trend_description": "", "time": None, "status": "no_data",
-                "error": f"Brak danych z CareLink (kod: {client.getLastResponseCode()})", "category": "unknown",
-            }
-            
-        value = recent_data.get("lastBG", {}).get("value")
-        trend_str = recent_data.get("conduitStatus", {}).get(" some_trend_key_maybe ") # API zwraca rozne struktury w zaleznosci od wersji
-        # W nowym carelink_client2 najpewniejsze dane o cukrze i strzalce sa w słowniku:
-        # sgv lub lastSGV/lastBG
-        arrow = "→"
-        if "rateOfChange" in recent_data:
-            # Szybka interpretacja trendu z Medtronic
-            roc = recent_data.get("rateOfChange", "STABLE")
-            arrow = CARELINK_TREND_ARROWS.get(roc, "→")
-            
-        # Wyciaganie czasu
-        ts_str = recent_data.get("lastBG", {}).get("datetime") or datetime.now().strftime("%H:%M:%S")
-        if "T" in ts_str:
-            try:
-                ts_str = ts_str.split("T")[1][:8]
-            except Exception:
-                pass
 
         return {
             "id": pid, "name": name, "value": value, "trend_arrow": arrow,
@@ -1020,6 +687,69 @@ def config_logout():
     return redirect(url_for("dashboard"))
 
 
+def save_carelink_token(file):
+    """Zapisuje wgrany plik tokenu w folderze json_files i zwraca jego nazwe.
+    Rzuca ValueError, gdy plik nie wyglada na token CareLink."""
+    content = file.read()
+    try:
+        token = json.loads(content.decode("utf-8"))
+    except ValueError:
+        raise ValueError("Wybrany plik nie jest poprawnym plikiem JSON.")
+    required = ("access_token", "refresh_token", "scope", "client_id")
+    if not isinstance(token, dict) or any(field not in token for field in required):
+        raise ValueError("To nie jest plik tokenu CareLink (brak wymaganych pol).")
+
+    folder = os.path.join(os.path.dirname(__file__), "json_files")
+    os.makedirs(folder, exist_ok=True)
+    stem = os.path.splitext(secure_filename(file.filename))[0] or "carelink_token"
+    filename = f"{stem}.json"
+    number = 2
+    # Nie nadpisujemy istniejacego pliku - moze nalezec do innego dziecka
+    while os.path.exists(os.path.join(folder, filename)):
+        with open(os.path.join(folder, filename), "rb") as existing:
+            if existing.read() == content:
+                return filename
+        filename = f"{stem}_{number}.json"
+        number += 1
+    with open(os.path.join(folder, filename), "wb") as target:
+        target.write(content)
+    return filename
+
+
+def export_patient_row(p, group_name):
+    """Pola jednej linii w tym samym ukladzie, ktory czyta import z .txt."""
+    source = p.get("source", "dexcom")
+    if source == "carelink":
+        return ["carelink", p.get("carelink_token_file", ""), p.get("name", ""),
+                group_name, p.get("carelink_patient_id", "")]
+    if source == "librelinkup":
+        return ["librelinkup", p.get("librelinkup_email", ""), p.get("librelinkup_password", ""),
+                p.get("librelinkup_region", "eu"), p.get("name", ""),
+                p.get("librelinkup_patient_id", ""), group_name]
+    if source == "nightscout":
+        return ["nightscout", p.get("nightscout_url", ""), p.get("nightscout_token", ""),
+                p.get("name", ""), group_name]
+    return [p.get("login", ""), p.get("password", ""), p.get("name", ""),
+            p.get("region", "ous"), group_name]
+
+
+@app.route("/config/export")
+def config_export():
+    if not require_login():
+        return redirect(url_for("config_login"))
+    cfg = load_config()
+    groups = {g["id"]: g["name"] for g in cfg.get("groups", [])}
+    output = io.StringIO()
+    # csv.writer sam bierze w cudzyslow wartosci zawierajace przecinek
+    writer = csv.writer(output, lineterminator="\r\n")
+    for p in cfg.get("patients", []):
+        writer.writerow(export_patient_row(p, groups.get(p.get("group_id"), "")))
+    return Response(
+        output.getvalue().encode("utf-8"), mimetype="text/plain; charset=utf-8",
+        headers={"Content-Disposition": "attachment; filename=pacjenci.txt"},
+    )
+
+
 @app.route("/config", methods=["GET", "POST"])
 def config_page():
     if not require_login():
@@ -1117,16 +847,26 @@ def config_page():
             if source == "carelink":
                 carelink_file = request.form.get("carelink_token_file", "").strip()
                 carelink_patient_id = request.form.get("carelink_patient_id", "").strip()
-                if name and carelink_file:
+                upload = request.files.get("carelink_token_upload")
+                upload_error = None
+                # Wybrany plik ma pierwszenstwo przed wpisana nazwa
+                if name and upload and upload.filename:
+                    try:
+                        carelink_file = save_carelink_token(upload)
+                    except (ValueError, OSError) as exc:
+                        upload_error = str(exc)
+                if upload_error:
+                    message = upload_error
+                elif name and carelink_file:
                     cfg["patients"].append({
                         "id": str(uuid.uuid4()), "name": name, "source": "carelink",
                         "carelink_token_file": carelink_file,
                         "carelink_patient_id": carelink_patient_id, "group_id": group_id
                     })
                     save_config(cfg)
-                    message = f"Dodano: {name} (CareLink)."
+                    message = f"Dodano: {name} (CareLink, plik: {carelink_file})."
                 else:
-                    message = "Uzupelnij imie i sciezke do pliku tokenu CareLink."
+                    message = "Uzupelnij imie i wskaz plik tokenu CareLink."
             elif source == "nightscout":
                 ns_url = request.form.get("nightscout_url", "").strip()
                 ns_token = request.form.get("nightscout_token", "").strip()
@@ -1192,12 +932,12 @@ def config_page():
             file = request.files.get("txt_file")
             added = 0
             if file and file.filename:
-                content = file.read().decode("utf-8", errors="ignore")
+                content = file.read().decode("utf-8-sig", errors="ignore")
                 for line in content.splitlines():
                     line = line.strip()
                     if not line or line.startswith("#"):
                         continue
-                    parts = [p.strip() for p in line.split(",")]
+                    parts = [p.strip() for p in next(csv.reader([line], skipinitialspace=True))]
                     
                     # Format CareLink: carelink,<sciezka_do_pliku_tokenu>,<Imie>,<grupa(opcjonalnie)>,<username_dziecka_dla_tokenu_rodzica(opcjonalnie)>
                     if parts[0].lower() == "carelink" and len(parts) >= 3:

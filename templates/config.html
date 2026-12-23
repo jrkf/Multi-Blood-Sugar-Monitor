@@ -48,7 +48,7 @@
 
     <section class="panel">
       <h2>2. Dodaj dziecko</h2>
-      <form method="post">
+      <form method="post" enctype="multipart/form-data">
         <input type="hidden" name="action" value="add_patient">
         <label>Imię i nazwisko / pseudonim:</label>
         <input type="text" name="name" required placeholder="np. Jan Kowalski">
@@ -108,9 +108,11 @@
         </div>
 
         <div id="carelink-fields" style="display:none;">
-          <label>Ścieżka do pliku tokenu sesji CareLink (.json):</label>
+          <label>Wskaż plik tokenu sesji CareLink (.json):</label>
+          <input type="file" name="carelink_token_upload" accept=".json">
+          <label>...albo wpisz nazwę pliku, który już jest w folderze json_files:</label>
           <input type="text" name="carelink_token_file" placeholder="np. jasiu_carelink.json">
-          <p class="hint">Wpisz nazwę pliku znajdującego się w folderze aplikacji lub pełną ścieżkę bezwzględną. Token generujesz wcześniej zewnętrznym skryptem 2FA. Może to być token konta dziecka albo konta rodzica (opiekuna).</p>
+          <p class="hint">Token generujesz wcześniej zewnętrznym skryptem 2FA. Może to być token konta dziecka albo konta rodzica (opiekuna). Token rodzica wgraj tylko raz, a dla kolejnych dzieci wpisz nazwę zapisanego pliku (widoczną na liście dzieci).</p>
 
           <label>Nazwa użytkownika (username) dziecka w CareLink (opcjonalnie):</label>
           <input type="text" name="carelink_patient_id" placeholder="opcjonalne, tylko dla tokenu rodzica z kilkorgiem dzieci">
@@ -132,7 +134,7 @@
     </script>
 
     <section class="panel">
-      <h2>3. Import z pliku .txt</h2>
+      <h2>3. Import / eksport pliku .txt</h2>
       <p class="hint">
         Jedna linia = jedno dziecko. Na końcu każdej linii możesz opcjonalnie podać <b>nazwę grupy</b> —
         jeśli grupa o takiej nazwie nie istnieje, zostanie utworzona automatycznie.<br>
@@ -148,6 +150,10 @@
         <input type="file" name="txt_file" accept=".txt" required>
         <button type="submit" class="button">Importuj</button>
       </form>
+
+      <h3>Eksport do pliku .txt</h3>
+      <p class="hint">Zapisuje listę dzieci w formacie zgodnym z importem. Uwaga: plik zawiera hasła i tokeny w jawnej postaci. Pliki tokenów CareLink z folderu json_files przenieś osobno.</p>
+      <a href="{{ url_for('config_export') }}" class="button">Eksportuj</a>
     </section>
 
     <section class="panel">

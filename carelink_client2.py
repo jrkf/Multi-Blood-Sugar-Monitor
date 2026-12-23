@@ -51,7 +51,7 @@ import time
 import base64
 import os
 import logging as log
-from datetime import datetime, timedelta
+from datetime import datetime
 
  
 # Version string

@@ -8,7 +8,7 @@
 </head>
 <body>
   <header class="topbar">
-    <h1>🩸 Monitor cukru</h1>
+    <h1>🩸 Monitor cukru v1.0.3</h1>
     <div class="topbar-right">
       <span id="clock"></span>
       <select id="sort-select" title="Sortowanie kafelków">
@@ -16,6 +16,7 @@
         <option value="name">Sortuj: imię i nazwisko</option>
         <option value="source">Sortuj: system monitorowania</option>
       </select>
+      <button id="theme-toggle" type="button"></button>
       <div class="font-size-ctrl" title="Rozmiar czcionki na kafelkach">
         <button id="font-minus" type="button">A-</button>
         <button id="font-reset" type="button">A</button>
@@ -266,6 +267,19 @@ refresh();
 setInterval(refresh, 15000);
 tickClock();
 setInterval(tickClock, 1000);
+</script>
+<script>
+// Przelacznik wygladu: ciemny / cukierkowy (zapamietywany w przegladarce)
+(() => {
+  const btn = document.getElementById('theme-toggle');
+  function setTheme(candy) {
+    document.body.classList.toggle('candy', candy);
+    btn.textContent = candy ? '🌙 Tryb ciemny' : '🍭 Tryb cukierkowy';
+    localStorage.setItem('cukier_theme', candy ? 'candy' : 'dark');
+  }
+  btn.addEventListener('click', () => setTheme(!document.body.classList.contains('candy')));
+  setTheme(localStorage.getItem('cukier_theme') === 'candy');
+})();
 </script>
 </body>
 </html>
