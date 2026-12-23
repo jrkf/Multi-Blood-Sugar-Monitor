@@ -185,10 +185,12 @@ konta rodzinnego, jeśli to możliwe.
 
    Import wielu dzieci naraz (plik .txt), jedna linia = jedno dziecko:
      carelink,ścieżka_do_pliku_tokenu,Imię i Nazwisko
-
+ 
    Uwaga: to źródło wymaga najwięcej przygotowania - zaplanuj czas na
    wygenerowanie plików tokenów z wyprzedzeniem, nie w dniu wyjazdu.
    Szczegóły generowania tokenu opisane są tu: https://github.com/jrkf/Carelink_get_jwt_token
+
+   Uwaga2: Na koncie nie może być włączone 2 składnikowe logowanie czyli za pomocą login/hasło + kod który przychodzi na maila. Jesli jest włączone neleży je wyłączyć!
 
 
 CO ROBIĆ, JEŚLI KAFELEK POKAZUJE "--" LUB BŁĄD
