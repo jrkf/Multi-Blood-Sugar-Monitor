@@ -1,0 +1,5 @@
+config.json
+json_files/*.json
+.venv_carelink/
+.carelink_upstream.py
+__pycache__/

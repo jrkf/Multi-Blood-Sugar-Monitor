@@ -25,6 +25,8 @@ try:
 except ImportError:
     requests = None
 
+import carelink_refresh
+
 # --- INTEGRACJA CARELINK ---
 try:
     import carelink_client2
@@ -661,8 +663,47 @@ def data():
             item = dict(item)
             item["group_id"] = group_ids.get(pid, "")
             item["source"] = sources.get(pid, "dexcom")
+            item["refresh"] = carelink_refresh.status.get(pid)
+            item["can_refresh"] = item["source"] == "carelink" and is_local()
             out.append(item)
     return jsonify(out)
+
+
+def is_local():
+    """Okno logowania otwiera sie na komputerze z monitorem, wiec tylko on moze je wywolac."""
+    host = request.host.rsplit(":", 1)[0]
+    return request.remote_addr in ("127.0.0.1", "::1") and host in ("localhost", "127.0.0.1", "[::1]")
+
+
+@app.route("/carelink/refresh/<pid>", methods=["POST"])
+def carelink_refresh_token(pid):
+    # naglowek X-Monitor blokuje wywolania z obcych stron (CSRF)
+    if not is_local() or request.headers.get("X-Monitor") != "1":
+        return jsonify(error="Odswiezanie tylko na komputerze z monitorem (http://localhost:5000)"), 403
+    patients = load_config().get("patients", [])
+    patient = next((p for p in patients if p["id"] == pid and p.get("source") == "carelink"), None)
+    if not patient:
+        return jsonify(error="Nie znaleziono pacjenta"), 404
+    old = os.path.basename(patient.get("carelink_token_file", ""))
+    shared = [p["id"] for p in patients if p["id"] != pid and old
+              and os.path.basename(p.get("carelink_token_file", "")) == old]
+    # wspolny token rodzica zachowuje nazwe; inaczej IMIE_NAZWISKO.json
+    filename = old if shared else carelink_refresh.token_name(patient["name"])
+    if not shared and any(p["id"] != pid and os.path.basename(p.get("carelink_token_file", "")).upper()
+                          == filename.upper() for p in patients):
+        return jsonify(error=f"Plik {filename} nalezy do innego pacjenta - rozroznij nazwiska"), 409
+
+    def saved(new_name):
+        with config_lock:
+            cfg = load_config()
+            for p in cfg["patients"]:
+                if p["id"] == pid:
+                    p["carelink_token_file"] = new_name
+            save_config(cfg)
+
+    if not carelink_refresh.start(patient, filename, saved):
+        return jsonify(error="Trwa juz inne logowanie - najpierw je dokoncz"), 409
+    return jsonify(ok=True)
 
 
 def require_login():
@@ -857,16 +898,19 @@ def config_page():
                         upload_error = str(exc)
                 if upload_error:
                     message = upload_error
-                elif name and carelink_file:
+                elif name:
+                    carelink_file = carelink_file or carelink_refresh.token_name(name)
                     cfg["patients"].append({
                         "id": str(uuid.uuid4()), "name": name, "source": "carelink",
                         "carelink_token_file": carelink_file,
-                        "carelink_patient_id": carelink_patient_id, "group_id": group_id
+                        "carelink_patient_id": carelink_patient_id, "group_id": group_id,
+                        "carelink_login": request.form.get("carelink_login", "").strip(),
+                        "carelink_password": carelink_refresh.protect(request.form.get("carelink_password", "")),
                     })
                     save_config(cfg)
                     message = f"Dodano: {name} (CareLink, plik: {carelink_file})."
                 else:
-                    message = "Uzupelnij imie i wskaz plik tokenu CareLink."
+                    message = "Uzupelnij imie i nazwisko."
             elif source == "nightscout":
                 ns_url = request.form.get("nightscout_url", "").strip()
                 ns_token = request.form.get("nightscout_token", "").strip()
@@ -910,6 +954,19 @@ def config_page():
                     message = f"Dodano: {name} (Dexcom)."
                 else:
                     message = "Uzupelnij imie, login i haslo."
+
+        elif action == "set_carelink_login":
+            for p in cfg.get("patients", []):
+                if p["id"] == request.form.get("patient_id"):
+                    p["carelink_login"] = request.form.get("carelink_login", "").strip()
+                    new_pass = request.form.get("carelink_password", "")
+                    if new_pass:
+                        p["carelink_password"] = carelink_refresh.protect(new_pass)
+                    elif not p["carelink_login"]:
+                        p.pop("carelink_password", None)
+                    p["carelink_us"] = bool(request.form.get("carelink_us"))
+            save_config(cfg)
+            message = "Zapisano dane logowania CareLink."
 
         elif action == "set_patient_group":
             pid = request.form.get("patient_id")

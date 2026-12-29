@@ -114,6 +114,11 @@
           <input type="text" name="carelink_token_file" placeholder="np. jasiu_carelink.json">
           <p class="hint">Token generujesz wcześniej zewnętrznym skryptem 2FA. Może to być token konta dziecka albo konta rodzica (opiekuna). Token rodzica wgraj tylko raz, a dla kolejnych dzieci wpisz nazwę zapisanego pliku (widoczną na liście dzieci).</p>
 
+          <label>Login CareLink (opcjonalnie):</label>
+          <input type="text" name="carelink_login" autocomplete="off">
+          <label>Hasło CareLink (opcjonalnie):</label>
+          <input type="password" name="carelink_password" autocomplete="new-password">
+
           <label>Nazwa użytkownika (username) dziecka w CareLink (opcjonalnie):</label>
           <input type="text" name="carelink_patient_id" placeholder="opcjonalne, tylko dla tokenu rodzica z kilkorgiem dzieci">
           <p class="hint">Wypełnij tylko jeśli powyższy token należy do konta rodzica (opiekuna) powiązanego z więcej niż jednym dzieckiem — wskazuje, którego dziecka dane pobrać. Przy jednym dziecku lub tokenie konta dziecka zostaw puste.</p>
@@ -174,6 +179,15 @@
             {% if p.source == "nightscout" %}{{ p.nightscout_url }}
             {% elif p.source == "librelinkup" %}{{ p.librelinkup_email }}
             {% elif p.source == "carelink" %}{{ p.carelink_token_file }}
+              <details><summary>Dane logowania{% if p.carelink_login %} ✔{% endif %}</summary>
+              <form method="post">
+                <input type="hidden" name="action" value="set_carelink_login">
+                <input type="hidden" name="patient_id" value="{{ p.id }}">
+                <input type="text" name="carelink_login" value="{{ p.carelink_login or '' }}" placeholder="login" autocomplete="off">
+                <input type="password" name="carelink_password" placeholder="hasło (puste = bez zmian)" autocomplete="new-password">
+                <label><input type="checkbox" name="carelink_us" {% if p.carelink_us %}checked{% endif %}> konto z USA</label>
+                <button type="submit" class="button-small">Zapisz</button>
+              </form></details>
             {% else %}{{ p.login }}{% endif %}
           </td>
           <td>

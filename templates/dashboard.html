@@ -53,6 +53,7 @@ const WIN_W = {{ window_width }};
 const WIN_H = {{ window_height }};
 const ALERT_REPEAT_MS = {{ alert_repeat_seconds }} * 1000;
 const GROUPS = {{ groups|tojson }};
+const GROUP_NAMES = Object.fromEntries(GROUPS.map(g => [g.id, g.name]));
 const CONFIG_FONT_SCALE = {{ card_font_scale }} / 100;
 
 // ---- Rozmiar czcionki na kafelkach (zapamietywany osobno dla kazdej przegladarki/monitora) ----
@@ -173,7 +174,10 @@ function render(allItems) {
       valueHtml = `<div class="value value-missing">--</div>`;
     }
 
+    const groupLabel = it.group_id ? (GROUP_NAMES[it.group_id] || it.group_id) : 'Bez grupy';
+
     card.innerHTML = `
+      <div class="card-group" style="font-size: 0.7em; opacity: 0.75; margin-bottom: 2px;">${groupLabel}</div>
       <div class="card-name">${it.name}</div>
       ${valueHtml}
       <div class="status-label">${categoryLabel(it.category)}</div>
@@ -181,6 +185,21 @@ function render(allItems) {
         ${it.category === 'stale' && it.error ? it.error : (it.time ? 'pomiar: ' + it.time : (it.error || ''))}
       </div>
     `;
+
+    if (it.can_refresh) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'refresh-btn';
+      btn.textContent = it.refresh && it.refresh.state === 'running' ? '⏳' : '🔄';
+      btn.title = it.refresh ? it.refresh.msg : 'Odśwież token CareLink: ' + it.name;
+      btn.addEventListener('click', async () => {
+        const res = await fetch('/carelink/refresh/' + it.id, {method: 'POST', headers: {'X-Monitor': '1'}});
+        if (!res.ok) alert((await res.json()).error);
+        refresh();
+      });
+      card.appendChild(btn);
+      if (it.refresh && it.refresh.state !== 'ok') card.querySelector('.meta').textContent = it.refresh.msg;
+    }
     grid.appendChild(card);
   });
 }
