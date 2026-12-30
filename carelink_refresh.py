@@ -54,7 +54,7 @@ def _python():
     ready = os.path.join(VENV, "ready")
     if not os.path.exists(ready):
         subprocess.run([sys.executable, "-m", "venv", VENV], check=True)
-        subprocess.run([py, "-m", "pip", "install", "-r", REQ], check=True)
+        subprocess.run([py, "-m", "pip", "install", "--no-cache-dir", "-r", REQ], check=True)
         open(ready, "w").close()
     return py
 
